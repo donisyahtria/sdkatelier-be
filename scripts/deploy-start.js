@@ -1,0 +1,29 @@
+import { spawn } from "node:child_process";
+import { createDb } from "../src/db.js";
+import { readConfig } from "../src/config.js";
+
+function run(file, args = []) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [file, ...args], { stdio: "inherit", env: process.env });
+    child.on("error", reject);
+    child.on("exit", (code) => code === 0 ? resolve() : reject(new Error("Deployment setup failed: " + file)));
+  });
+}
+try {
+  // Safe to repeat: deploy never resets the database and seed never overwrites content.
+  await run("node_modules/prisma/build/index.js", ["migrate", "deploy"]);
+  await run("prisma/seed.js");
+  if (process.env.BOOTSTRAP_ADMIN === "true") {
+    const db = createDb(readConfig().DATABASE_URL);
+    let exists;
+    try { exists = await db.admin.findUnique({ where: { id: 1 }, select: { id: true } }); }
+    finally { await db.$disconnect(); }
+    if (!exists) await run("scripts/create-admin.js");
+    else console.log("Admin already exists; credentials remain unchanged.");
+  }
+  // Load in this process so Railway termination signals reach the HTTP server.
+  await import("../src/server.js");
+} catch {
+  console.error("Deployment setup gagal. Periksa log migrasi, Neon dan akun admin.");
+  process.exitCode = 1;
+}
